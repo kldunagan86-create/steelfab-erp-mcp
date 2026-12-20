@@ -3,6 +3,9 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { createServer } from "./server.js";
 import { COMPANY } from "./data.js";
 import { handleAuth, type Env, type Props } from "./auth.js";
+import { storeAsKv } from "./store.js";
+
+export { OAuthStore } from "./store.js";
 
 // The public address. Tokens are issued for this resource only.
 const ORIGIN = "https://mcp.dunaganfamily.com";
@@ -46,7 +49,7 @@ const defaultHandler = {
   },
 };
 
-export default new OAuthProvider<Env>({
+const provider = new OAuthProvider<Env>({
   apiRoute: "/mcp",
   apiHandler: mcpHandler as any,
   defaultHandler: defaultHandler as any,
@@ -61,3 +64,10 @@ export default new OAuthProvider<Env>({
   },
   clientIdMetadataDocumentEnabled: true,
 });
+
+// Hand the OAuth library a strongly consistent store in place of Workers KV (see store.ts).
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    return provider.fetch(request, { ...env, OAUTH_KV: storeAsKv(env.OAUTH_STORE) }, ctx);
+  },
+};

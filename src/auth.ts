@@ -3,6 +3,7 @@ import { AuthorizationError, CimdFetchError, type ConsentDescription, type OAuth
 
 export interface Env {
   OAUTH_KV: KVNamespace;
+  OAUTH_STORE: DurableObjectNamespace<import("./store.js").OAuthStore>;
   OAUTH_PROVIDER: OAuthHelpers;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;

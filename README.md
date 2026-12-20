@@ -42,7 +42,7 @@ npm run dev          # http://localhost:8787
 2. In the Worker's **Settings → Variables and Secrets**, add secrets `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
 3. To let more people in, add their GitHub logins to `ALLOWED_GITHUB_USERS` in `wrangler.jsonc`.
 
-The `OAUTH_KV` namespace (grants and tokens) is created automatically on first deploy. GitHub is only used to prove identity; its token is not stored.
+OAuth clients, grants and tokens are kept in a SQLite Durable Object (`src/store.ts`) rather than Workers KV, so a client registered from one data center is visible immediately in another. GitHub is only used to prove identity; its token is not stored.
 
 ## Deploy to Cloudflare
 
