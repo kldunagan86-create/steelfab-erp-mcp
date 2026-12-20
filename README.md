@@ -6,7 +6,7 @@ A small remote [Model Context Protocol](https://modelcontextprotocol.io) server 
 
 All data is **fictional sample data** for "Ridgeline Demo Fabrication". The server is read-only.
 
-**Access is authenticated.** The landing page is public, but `/mcp` requires an OAuth 2.1 access token. MCP clients such as Claude discover the sign-in automatically: the user approves the client, signs in with GitHub, and only GitHub accounts listed in `ALLOWED_GITHUB_USERS` are let through.
+**Access is authenticated.** The landing page is public, but `/mcp` requires an OAuth 2.1 access token. MCP clients such as Claude discover the sign-in automatically: the user approves the client and signs in with Google, Microsoft or GitHub. Only people on the access list get through: specific emails or whole email domains in `ALLOWED_EMAILS`, or GitHub logins in `ALLOWED_GITHUB_USERS`. The same sign-in protects the web dashboard at `/dashboard`.
 
 ## Tools
 
@@ -38,11 +38,18 @@ npm run dev          # http://localhost:8787
 
 ## Authentication setup
 
-1. Create a GitHub OAuth App (GitHub → Settings → Developer settings → OAuth Apps → New): homepage `https://mcp.dunaganfamily.com`, callback URL `https://mcp.dunaganfamily.com/callback`.
-2. In the Worker's **Settings → Variables and Secrets**, add secrets `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
-3. To let more people in, add their GitHub logins to `ALLOWED_GITHUB_USERS` in `wrangler.jsonc`.
+Every sign-in option uses the same callback URL: `https://mcp.dunaganfamily.com/callback`. An option appears only once both its client ID and secret are set.
 
-OAuth clients, grants and tokens are kept in a SQLite Durable Object (`src/store.ts`) rather than Workers KV, so a client registered from one data center is visible immediately in another. GitHub is only used to prove identity; its token is not stored.
+1. **GitHub:** GitHub → Settings → Developer settings → OAuth Apps → New. Secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`.
+2. **Google:** Google Cloud Console → APIs & Services → Credentials → Create OAuth client ID (Web application), with the callback above as an authorized redirect URI. Secrets `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+3. **Microsoft:** Microsoft Entra admin center → App registrations → New registration, "Accounts in any organizational directory and personal Microsoft accounts", Web redirect URI = the callback above. Under Token configuration add optional ID-token claims `email` and `xms_edov`. Create a client secret. Secrets `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`.
+4. **Access list:** secret `ALLOWED_EMAILS`, comma-separated, e.g. `pat@example.com, @example.org` (a leading `@` allows a whole domain). GitHub logins can also go in `ALLOWED_GITHUB_USERS` in `wrangler.jsonc`.
+
+Add all of these in the Worker's **Settings → Variables and Secrets** as type *Secret*, so they survive deploys and stay out of this public repo.
+
+Only verified emails count: Google's `email_verified`, GitHub's verified emails, and for Microsoft work accounts only emails whose domain the tenant has verified (`xms_edov`), since a tenant admin can type any email into a user's profile. Personal Microsoft accounts are trusted as-is. Providers are used once to prove identity; their tokens are not stored.
+
+OAuth clients, grants and tokens are kept in a SQLite Durable Object (`src/store.ts`) rather than Workers KV, so a client registered from one data center is visible immediately in another.
 
 ## Deploy to Cloudflare
 
@@ -55,13 +62,15 @@ It is served only on the custom domain in `wrangler.jsonc` (`workers_dev` and pr
 
 ## Connect it to Claude
 
-In Claude (web or desktop): **Settings → Connectors → Add custom connector**, give it a name, and paste `https://mcp.dunaganfamily.com/mcp`. Claude opens the sign-in page; approve, sign in with an allowed GitHub account, and the tools appear.
+In Claude (web or desktop): **Settings → Connectors → Add custom connector**, give it a name, and paste `https://mcp.dunaganfamily.com/mcp`. Claude opens the sign-in page; approve, sign in with an allowed account, and the tools appear.
 
 ## How it works
 
 - `src/data.ts`: the sample jobs, inventory and purchase orders.
 - `src/server.ts`: the MCP tools (official `@modelcontextprotocol/sdk`, Zod input schemas, all marked read-only).
-- `src/auth.ts`: the consent page and GitHub sign-in, built on `@cloudflare/workers-oauth-provider`.
+- `src/auth.ts`: the consent page and sign-in flow, built on `@cloudflare/workers-oauth-provider`.
+- `src/identity.ts`: GitHub, Google and Microsoft sign-in, and the access-list check.
+- `src/dashboard.ts`: the login-protected web dashboard.
 - `src/index.ts`: the Worker. `OAuthProvider` guards `/mcp`; each authenticated POST to `/mcp` gets a fresh stateless server and transport, which suits read-only tools and needs no Durable Objects. `/` serves a short landing page.
 
 Swapping the sample arrays for real ERP calls (e.g. a REST API or a SQL view) is the natural next step; the tool layer stays the same.

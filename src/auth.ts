@@ -1,18 +1,21 @@
-// The sign-in flow: consent page -> GitHub sign-in -> allowlist check -> token for the MCP client.
+// The sign-in flow: consent page -> pick GitHub, Google or Microsoft -> access-list check -> token for the MCP client.
+import {
+  authorizeUrl, denialMessage, enabledProviders, exchangeCode, isAllowed, isProvider, pkce, PROVIDER_NAMES,
+  type IdentityEnv, type ProviderId,
+} from "./identity.js";
 import { AuthorizationError, CimdFetchError, type ConsentDescription, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 
-export interface Env {
+export interface Env extends IdentityEnv {
   OAUTH_KV: KVNamespace;
   OAUTH_STORE: DurableObjectNamespace<import("./store.js").OAuthStore>;
   OAUTH_PROVIDER: OAuthHelpers;
-  GITHUB_CLIENT_ID: string;
-  GITHUB_CLIENT_SECRET: string;
-  /** Comma-separated GitHub logins allowed to use the MCP endpoint. */
-  ALLOWED_GITHUB_USERS: string;
 }
 
 export interface Props {
+  provider: ProviderId;
+  /** Display label: GitHub login or email. */
   login: string;
+  email: string | null;
   name: string | null;
 }
 
@@ -29,25 +32,15 @@ button{font:inherit;padding:.5rem 1.1rem;border-radius:6px;border:1px solid #888
   );
 };
 
-const consentPage = (d: ConsentDescription, handle: string) => `
+const consentPage = (d: ConsentDescription, handle: string, providers: ProviderId[]) => `
 <h1>Allow ${esc(d.clientName)} to use the Steel Fab ERP demo?</h1>
 <p>${d.clientDomain ? `Published by <strong>${esc(d.clientDomain)}</strong>.` : "This app registered itself; its name is not verified."}
 Access will be sent to <strong>${esc(d.redirectHost)}</strong>.</p>
 ${d.redirectIsLoopback ? '<p class="warn"><strong>This sends access to an app on your computer.</strong> Continue only if you just started signing in from it.</p>' : ""}
-<p>Next you'll sign in with GitHub. Only approved GitHub accounts can connect.</p>
+<p>Sign in to continue. Only approved accounts can connect.</p>
 <form method="post"><input type="hidden" name="handle" value="${esc(handle)}">
-<button class="primary" name="decision" value="approve">Continue with GitHub</button>
+${providers.map((p) => `<button class="primary" name="decision" value="${p}">Continue with ${PROVIDER_NAMES[p]}</button>`).join("\n")}
 <button name="decision" value="deny">Cancel</button></form>`;
-
-const allowed = (env: Env, login: string) =>
-  (env.ALLOWED_GITHUB_USERS ?? "")
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean)
-    .includes(login.toLowerCase());
-
-const b64url = (bytes: ArrayBuffer) =>
-  btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 export async function handleAuth(request: Request, env: Env): Promise<Response | null> {
   const url = new URL(request.url);
@@ -57,34 +50,26 @@ export async function handleAuth(request: Request, env: Env): Promise<Response |
       const authRequest = await oauth.parseAuthRequest(request);
       const details = await oauth.describeConsent(authRequest);
       const consent = await oauth.beginConsent(authRequest);
-      return page("Authorize", consentPage(details, consent.handle), 200, consent.headers);
+      return page("Authorize", consentPage(details, consent.handle, enabledProviders(env)), 200, consent.headers);
     }
 
     if (url.pathname === "/authorize" && request.method === "POST") {
       const form = await request.formData();
       const handle = String(form.get("handle") ?? "");
-      if (form.get("decision") !== "approve") {
+      const provider = form.get("decision");
+      if (!isProvider(provider) || !enabledProviders(env).includes(provider)) {
         const denied = await oauth.denyConsent(request, handle);
         return new Response(null, { status: 302, headers: denied.headers });
       }
       const approved = await oauth.approveConsent(request, handle);
-      const verifier = crypto.randomUUID() + crypto.randomUUID();
-      const { state, headers } = await oauth.beginUpstream(approved.request, { data: { verifier }, headers: approved.headers });
-      const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-      const gh = new URL("https://github.com/login/oauth/authorize");
-      gh.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
-      gh.searchParams.set("redirect_uri", `${url.origin}/callback`);
-      gh.searchParams.set("scope", "read:user");
-      gh.searchParams.set("state", state);
-      gh.searchParams.set("code_challenge", challenge);
-      gh.searchParams.set("code_challenge_method", "S256");
-      gh.searchParams.set("allow_signup", "false");
-      headers.set("Location", gh.toString());
+      const { verifier, challenge } = await pkce();
+      const { state, headers } = await oauth.beginUpstream(approved.request, { data: { verifier, provider }, headers: approved.headers });
+      headers.set("Location", authorizeUrl(env, provider, `${url.origin}/callback`, state, challenge));
       return new Response(null, { status: 302, headers });
     }
 
     if (url.pathname === "/callback" && request.method === "GET" && !url.searchParams.get("state")?.startsWith("dash.")) {
-      const { request: original, data, headers } = await oauth.finishUpstream<{ verifier: string }>(request);
+      const { request: original, data, headers } = await oauth.finishUpstream<{ verifier: string; provider: ProviderId }>(request);
       const deny = (description: string) => {
         const back = new URL(original.redirectUri);
         back.searchParams.set("error", "access_denied");
@@ -94,44 +79,26 @@ export async function handleAuth(request: Request, env: Env): Promise<Response |
         headers.set("Location", back.toString());
         return new Response(null, { status: 302, headers });
       };
+      const provider = isProvider(data.provider) ? data.provider : "github";
       const code = url.searchParams.get("code");
-      if (!code || url.searchParams.get("error")) return deny("GitHub sign-in was cancelled");
+      if (!code || url.searchParams.get("error")) return deny(`${PROVIDER_NAMES[provider]} sign-in was cancelled`);
 
-      const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_id: env.GITHUB_CLIENT_ID,
-          client_secret: env.GITHUB_CLIENT_SECRET,
-          code,
-          redirect_uri: `${url.origin}/callback`,
-          code_verifier: data.verifier,
-        }),
-      });
-      const token = (await tokenRes.json()) as { access_token?: string; error?: string };
-      if (!token.access_token) return deny("GitHub sign-in failed");
-
-      const userRes = await fetch("https://api.github.com/user", {
-        headers: { Authorization: `Bearer ${token.access_token}`, "User-Agent": "steelfab-erp-mcp", Accept: "application/vnd.github+json" },
-      });
-      if (!userRes.ok) return deny("Could not read the GitHub account");
-      const user = (await userRes.json()) as { login: string; name: string | null };
-
-      if (!allowed(env, user.login)) {
-        return page(
-          "Not authorized",
-          `<h1>Not authorized</h1><p>The GitHub account <strong>${esc(user.login)}</strong> isn't on this server's access list. Ask the owner for access.</p>`,
-          403,
-          headers,
-        );
+      let who;
+      try {
+        who = await exchangeCode(env, provider, code, data.verifier, `${url.origin}/callback`);
+      } catch (e) {
+        return deny(e instanceof Error ? e.message : "Sign-in failed");
       }
 
-      // We only needed GitHub to prove who the user is; its token is not kept.
-      const props: Props = { login: user.login, name: user.name };
+      if (!isAllowed(env, who)) {
+        return page("Not authorized", `<h1>Not authorized</h1><p>${esc(denialMessage(who))}</p>`, 403, headers);
+      }
+
+      const props: Props = { provider, login: who.label, email: who.emails[0] ?? null, name: who.name };
       const { redirectTo } = await oauth.completeAuthorization({
         request: original,
-        userId: user.login.toLowerCase(),
-        metadata: { label: user.login },
+        userId: `${provider}:${who.subject}`,
+        metadata: { label: `${who.label} (${PROVIDER_NAMES[provider]})` },
         scope: original.scope,
         props,
       });

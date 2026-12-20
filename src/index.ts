@@ -19,13 +19,13 @@ const landing = `<!DOCTYPE html>
 <body><h1>Steel Fab ERP &mdash; MCP server demo</h1>
 <p>A remote <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server that lets Claude and other authenticated users query a manufacturing ERP: jobs, routings, shop load, inventory, purchase orders and material shortages.</p>
 <p>Data is <strong>fictional sample data</strong> for ${COMPANY}. The server is read-only.</p>
-<p>MCP endpoint: <code>${ORIGIN}/mcp</code>. Access requires signing in with an approved GitHub account (OAuth 2.1).</p>
+<p>MCP endpoint: <code>${ORIGIN}/mcp</code>. Access requires signing in with an approved Google, Microsoft or GitHub account (OAuth 2.1).</p>
 <p><a href="/dashboard">Open the dashboard</a> (sign-in required).</p>
 <p>Tools: list_jobs, get_job, shop_load, check_inventory, list_purchase_orders, get_purchase_order, material_shortages.</p>
 <p>Source: <a href="https://github.com/kldunagan86-create/steelfab-erp-mcp">github.com/kldunagan86-create/steelfab-erp-mcp</a></p>
 </body></html>`;
 
-// Reached only with a valid access token; ctx.props holds the signed-in GitHub user.
+// Reached only with a valid access token; ctx.props holds the signed-in user.
 const mcpHandler = {
   async fetch(request: Request, _env: Env, ctx: ExecutionContext & { props?: Props }): Promise<Response> {
     if (request.method !== "POST") {

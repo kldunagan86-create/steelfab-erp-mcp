@@ -17,5 +17,9 @@
     // GitHub logins allowed to connect, comma-separated.
     "ALLOWED_GITHUB_USERS": "kldunagan86-create"
   }
-  // Secrets (set in the dashboard or with `wrangler secret put`): GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
+  // Secrets (set in the Cloudflare dashboard as type "Secret", never in this public file):
+  //   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
+  //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET          (optional: enables "Sign in with Google")
+  //   MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET    (optional: enables "Sign in with Microsoft")
+  //   ALLOWED_EMAILS  comma-separated emails or @domains, e.g. "pat@example.com, @example.org"
 }

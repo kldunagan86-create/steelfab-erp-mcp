@@ -1,8 +1,11 @@
 // A login-protected web dashboard over the same data the MCP tools expose.
-// Sign-in reuses the GitHub OAuth app and allowlist; the session is an HMAC-signed cookie.
+// Sign-in reuses the same providers and access list as the MCP endpoint; the session is an HMAC-signed cookie.
 import { AS_OF, COMPANY, jobs, purchaseOrders } from "./data.js";
 import { inventoryRows, jobSummary, materialShortages, poSummary, shopLoad } from "./queries.js";
 import type { Env } from "./auth.js";
+import {
+  authorizeUrl, b64url, denialMessage, enabledProviders, exchangeCode, isAllowed, isProvider, pkce, PROVIDER_NAMES,
+} from "./identity.js";
 
 const SESSION = "__Host-dash_session";
 const STATE = "__Host-dash_state";
@@ -11,8 +14,6 @@ export const DASH_STATE_PREFIX = "dash.";
 
 const esc = (v: unknown) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const money = (n: number) => "$" + Math.round(n).toLocaleString("en-US");
-const b64url = (bytes: ArrayBuffer | Uint8Array) =>
-  btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 const cookie = (req: Request, name: string) =>
   (req.headers.get("Cookie") ?? "")
@@ -23,10 +24,16 @@ const cookie = (req: Request, name: string) =>
 const setCookie = (name: string, value: string, maxAge: number) =>
   `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 
+const sessionKey = (env: Env) => {
+  const k = env.GITHUB_CLIENT_SECRET || env.GOOGLE_CLIENT_SECRET || env.MICROSOFT_CLIENT_SECRET;
+  if (!k) throw new Error("No sign-in provider is configured");
+  return k;
+};
+
 async function hmac(env: Env, data: string) {
   const key = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode("dashboard-session:" + env.GITHUB_CLIENT_SECRET),
+    new TextEncoder().encode("dashboard-session:" + sessionKey(env)),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -39,14 +46,12 @@ async function sessionUser(req: Request, env: Env): Promise<string | null> {
   if (!raw) return null;
   const [payload, sig] = raw.split(".");
   if (!payload || !sig || (await hmac(env, payload)) !== sig) return null;
-  const [login, exp] = atob(payload.replace(/-/g, "+").replace(/_/g, "/")).split("|");
+  const bin = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+  const [login, exp] = new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))).split("|");
   return Number(exp) > Date.now() ? login : null;
 }
 
-const allowed = (env: Env, login: string) =>
-  (env.ALLOWED_GITHUB_USERS ?? "").split(",").map((s) => s.trim().toLowerCase()).includes(login.toLowerCase());
-
-/** Handles /dashboard routes, and the GitHub callback when its state belongs to the dashboard. */
+/** Handles /dashboard routes, and the sign-in callback when its state belongs to the dashboard. */
 export async function handleDashboard(request: Request, env: Env): Promise<Response | null> {
   const url = new URL(request.url);
 
@@ -55,48 +60,42 @@ export async function handleDashboard(request: Request, env: Env): Promise<Respo
   }
 
   if (url.pathname === "/dashboard/login") {
+    const providers = enabledProviders(env);
+    const buttons = providers
+      .map((p) => `<p><a class="btn" href="/dashboard/login/${p}">Sign in with ${PROVIDER_NAMES[p]}</a></p>`)
+      .join("");
+    return simplePage("Sign in", `Only approved accounts can open the dashboard.</p>${buttons}<p>`, 200, false);
+  }
+
+  const start = url.pathname.match(/^\/dashboard\/login\/([a-z]+)$/);
+  if (start) {
+    const provider = start[1];
+    if (!isProvider(provider) || !enabledProviders(env).includes(provider)) return simplePage("Not available", "That sign-in option isn't set up.", 404);
     const state = DASH_STATE_PREFIX + crypto.randomUUID();
-    const verifier = crypto.randomUUID() + crypto.randomUUID();
-    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-    const gh = new URL("https://github.com/login/oauth/authorize");
-    gh.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
-    gh.searchParams.set("redirect_uri", `${url.origin}/callback`);
-    gh.searchParams.set("scope", "read:user");
-    gh.searchParams.set("state", state);
-    gh.searchParams.set("code_challenge", challenge);
-    gh.searchParams.set("code_challenge_method", "S256");
-    gh.searchParams.set("allow_signup", "false");
+    const { verifier, challenge } = await pkce();
     return new Response(null, {
       status: 302,
-      headers: { Location: gh.toString(), "Set-Cookie": setCookie(STATE, `${state}~${verifier}`, 600) },
+      headers: {
+        Location: authorizeUrl(env, provider, `${url.origin}/callback`, state, challenge),
+        "Set-Cookie": setCookie(STATE, `${state}~${verifier}~${provider}`, 600),
+      },
     });
   }
 
   if (url.pathname === "/callback" && url.searchParams.get("state")?.startsWith(DASH_STATE_PREFIX)) {
-    const [state, verifier] = (cookie(request, STATE) ?? "").split("~");
+    const [state, verifier, provider] = (cookie(request, STATE) ?? "").split("~");
     const code = url.searchParams.get("code");
-    if (!state || state !== url.searchParams.get("state") || !code) return simplePage("Sign-in expired", "Please sign in again.", 400);
-    const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_id: env.GITHUB_CLIENT_ID,
-        client_secret: env.GITHUB_CLIENT_SECRET,
-        code,
-        redirect_uri: `${url.origin}/callback`,
-        code_verifier: verifier,
-      }),
-    });
-    const token = (await tokenRes.json()) as { access_token?: string };
-    if (!token.access_token) return simplePage("Sign-in failed", "GitHub didn't complete the sign-in.", 400);
-    const userRes = await fetch("https://api.github.com/user", {
-      headers: { Authorization: `Bearer ${token.access_token}`, "User-Agent": "steelfab-erp-mcp", Accept: "application/vnd.github+json" },
-    });
-    const user = (await userRes.json()) as { login?: string };
-    if (!user.login || !allowed(env, user.login)) {
-      return simplePage("Not authorized", `The GitHub account ${esc(user.login ?? "")} isn't on this server's access list.`, 403);
+    if (!state || state !== url.searchParams.get("state") || !code || !verifier || !isProvider(provider)) {
+      return simplePage("Sign-in expired", "Please sign in again.", 400);
     }
-    const payload = b64url(new TextEncoder().encode(`${user.login}|${Date.now() + SESSION_HOURS * 3600_000}`));
+    let who;
+    try {
+      who = await exchangeCode(env, provider, code, verifier, `${url.origin}/callback`);
+    } catch (e) {
+      return simplePage("Sign-in failed", esc(e instanceof Error ? e.message : "Sign-in failed"), 400);
+    }
+    if (!isAllowed(env, who)) return simplePage("Not authorized", esc(denialMessage(who)), 403);
+    const payload = b64url(new TextEncoder().encode(`${who.label}|${Date.now() + SESSION_HOURS * 3600_000}`));
     const headers = new Headers({ Location: "/dashboard" });
     headers.append("Set-Cookie", setCookie(SESSION, `${payload}.${await hmac(env, payload)}`, SESSION_HOURS * 3600));
     headers.append("Set-Cookie", setCookie(STATE, "", 0));
@@ -118,10 +117,12 @@ export async function handleDashboard(request: Request, env: Env): Promise<Respo
   return null;
 }
 
-function simplePage(title: string, message: string, status: number) {
+function simplePage(title: string, message: string, status: number, retry = true) {
   return new Response(
     `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<body style="font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:3rem auto;padding:0 1rem"><h1>${esc(title)}</h1><p>${message}</p><p><a href="/dashboard/login">Try again</a></p></body>`,
+<style>.btn{display:inline-block;min-width:16rem;text-align:center;padding:.6rem 1rem;border:1px solid #888;border-radius:6px;color:inherit;text-decoration:none}
+@media (prefers-color-scheme:dark){body{background:#16181c;color:#e6e6e6}a{color:#8ab4f8}}</style>
+<body style="font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:3rem auto;padding:0 1rem"><h1>${esc(title)}</h1><p>${message}</p>${retry ? '<p><a href="/dashboard/login">Try again</a></p>' : ""}</body>`,
     { status, headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }
