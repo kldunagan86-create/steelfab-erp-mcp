@@ -16,6 +16,9 @@ export interface Props {
   /** Display label: GitHub login or email. */
   login: string;
   email: string | null;
+  /** Verified emails and GitHub login, re-checked against the access list on every request. */
+  emails?: string[];
+  githubLogin?: string;
   name: string | null;
 }
 
@@ -94,7 +97,7 @@ export async function handleAuth(request: Request, env: Env): Promise<Response |
         return page("Not authorized", `<h1>Not authorized</h1><p>${esc(denialMessage(who))}</p>`, 403, headers);
       }
 
-      const props: Props = { provider, login: who.label, email: who.emails[0] ?? null, name: who.name };
+      const props: Props = { provider, login: who.label, email: who.emails[0] ?? null, emails: who.emails, githubLogin: who.login, name: who.name };
       const { redirectTo } = await oauth.completeAuthorization({
         request: original,
         userId: `${provider}:${who.subject}`,

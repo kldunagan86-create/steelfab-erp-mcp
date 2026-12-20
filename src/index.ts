@@ -4,6 +4,7 @@ import { createServer } from "./server.js";
 import { COMPANY } from "./data.js";
 import { handleAuth, type Env, type Props } from "./auth.js";
 import { storeAsKv } from "./store.js";
+import { isAllowed } from "./identity.js";
 import { handleDashboard } from "./dashboard.js";
 
 export { OAuthStore } from "./store.js";
@@ -27,7 +28,20 @@ const landing = `<!DOCTYPE html>
 
 // Reached only with a valid access token; ctx.props holds the signed-in user.
 const mcpHandler = {
-  async fetch(request: Request, _env: Env, ctx: ExecutionContext & { props?: Props }): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext & { props?: Props }): Promise<Response> {
+    // Re-check the access list on every call, so removing someone takes effect right away.
+    const p = ctx.props;
+    const stillAllowed =
+      p &&
+      isAllowed(env, {
+        provider: p.provider ?? "github",
+        subject: "",
+        emails: p.emails ?? [],
+        login: p.githubLogin ?? (p.provider ? undefined : p.login), // tokens issued before multi-provider sign-in
+        name: p.name,
+        label: p.login,
+      });
+    if (!stillAllowed) return new Response("Access has been removed for this account.", { status: 403 });
     if (request.method !== "POST") {
       return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
     }
