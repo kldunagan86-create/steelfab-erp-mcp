@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "steelfab-erp-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true }
+  // To serve it on your own domain, uncomment and set your hostname:
+  // "routes": [{ "pattern": "mcp.example.com", "custom_domain": true }]
+}
