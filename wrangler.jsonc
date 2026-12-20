@@ -3,8 +3,18 @@
   "name": "steelfab-erp-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true }
-  // To serve it on your own domain, uncomment and set your hostname:
-  // "routes": [{ "pattern": "mcp.example.com", "custom_domain": true }]
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
+  // Served only on the custom domain; the workers.dev address and preview URLs are off
+  // so nothing bypasses the domain's security settings.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "mcp.dunaganfamily.com", "custom_domain": true }],
+  // OAuth grants and tokens. Wrangler creates the namespace on first deploy.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "vars": {
+    // GitHub logins allowed to connect, comma-separated.
+    "ALLOWED_GITHUB_USERS": "kldunagan86-create"
+  }
+  // Secrets (set in the dashboard or with `wrangler secret put`): GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
 }

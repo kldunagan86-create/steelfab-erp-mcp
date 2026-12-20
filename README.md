@@ -6,6 +6,8 @@ A small remote [Model Context Protocol](https://modelcontextprotocol.io) server 
 
 All data is **fictional sample data** for "Ridgeline Demo Fabrication". The server is read-only.
 
+**Access is authenticated.** The landing page is public, but `/mcp` requires an OAuth 2.1 access token. MCP clients such as Claude discover the sign-in automatically: the user approves the client, signs in with GitHub, and only GitHub accounts listed in `ALLOWED_GITHUB_USERS` are let through.
+
 ## Tools
 
 | Tool | What it answers |
@@ -30,8 +32,17 @@ Example questions to ask Claude once connected:
 ```bash
 npm install
 npm run dev          # http://localhost:8787
-npm run smoke        # in a second terminal: lists tools and calls each one
 ```
+
+`scripts/smoke-test.mjs <url>` lists the tools and calls each one; set `MCP_TOKEN` to an access token.
+
+## Authentication setup
+
+1. Create a GitHub OAuth App (GitHub → Settings → Developer settings → OAuth Apps → New): homepage `https://mcp.dunaganfamily.com`, callback URL `https://mcp.dunaganfamily.com/callback`.
+2. In the Worker's **Settings → Variables and Secrets**, add secrets `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+3. To let more people in, add their GitHub logins to `ALLOWED_GITHUB_USERS` in `wrangler.jsonc`.
+
+The `OAUTH_KV` namespace (grants and tokens) is created automatically on first deploy. GitHub is only used to prove identity; its token is not stored.
 
 ## Deploy to Cloudflare
 
@@ -40,16 +51,17 @@ npx wrangler login   # opens a browser to sign in to Cloudflare
 npm run deploy       # prints https://steelfab-erp-mcp.<your-subdomain>.workers.dev
 ```
 
-To serve it on your own domain, uncomment the `routes` line in `wrangler.jsonc`, set the hostname (e.g. `mcp.yourdomain.com`, the domain must be on the same Cloudflare account), and deploy again.
+It is served only on the custom domain in `wrangler.jsonc` (`workers_dev` and preview URLs are off). Pushes to `main` deploy automatically through Cloudflare Workers Builds.
 
 ## Connect it to Claude
 
-In Claude (web or desktop): **Settings → Connectors → Add custom connector**, give it a name, and paste `https://<your-host>/mcp`. No sign-in is needed since the data is public and fictional.
+In Claude (web or desktop): **Settings → Connectors → Add custom connector**, give it a name, and paste `https://mcp.dunaganfamily.com/mcp`. Claude opens the sign-in page; approve, sign in with an allowed GitHub account, and the tools appear.
 
 ## How it works
 
 - `src/data.ts`: the sample jobs, inventory and purchase orders.
 - `src/server.ts`: the MCP tools (official `@modelcontextprotocol/sdk`, Zod input schemas, all marked read-only).
-- `src/index.ts`: the Worker. Each POST to `/mcp` gets a fresh stateless server and transport, which suits read-only tools and needs no Durable Objects. `/` serves a short landing page.
+- `src/auth.ts`: the consent page and GitHub sign-in, built on `@cloudflare/workers-oauth-provider`.
+- `src/index.ts`: the Worker. `OAuthProvider` guards `/mcp`; each authenticated POST to `/mcp` gets a fresh stateless server and transport, which suits read-only tools and needs no Durable Objects. `/` serves a short landing page.
 
 Swapping the sample arrays for real ERP calls (e.g. a REST API or a SQL view) is the natural next step; the tool layer stays the same.
