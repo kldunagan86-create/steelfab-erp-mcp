@@ -2,6 +2,8 @@
 
 A small remote [Model Context Protocol](https://modelcontextprotocol.io) server that lets an AI assistant (Claude, or any MCP client) query a manufacturing ERP for a structural steel fabricator. It runs on Cloudflare Workers and speaks MCP over Streamable HTTP at `/mcp`.
 
+**Live demo:** `https://mcp.dunaganfamily.com/mcp` (landing page at https://mcp.dunaganfamily.com)
+
 All data is **fictional sample data** for "Ridgeline Demo Fabrication". The server is read-only.
 
 ## Tools
