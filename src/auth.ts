@@ -83,7 +83,7 @@ export async function handleAuth(request: Request, env: Env): Promise<Response |
       return new Response(null, { status: 302, headers });
     }
 
-    if (url.pathname === "/callback" && request.method === "GET") {
+    if (url.pathname === "/callback" && request.method === "GET" && !url.searchParams.get("state")?.startsWith("dash.")) {
       const { request: original, data, headers } = await oauth.finishUpstream<{ verifier: string }>(request);
       const deny = (description: string) => {
         const back = new URL(original.redirectUri);
